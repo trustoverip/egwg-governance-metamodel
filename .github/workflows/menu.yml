@@ -33,13 +33,14 @@ jobs:
   build-and-deploy-spec:
     runs-on: ubuntu-latest
     permissions:
-      contents: write   # Needed for pushing changes
-      actions: write    # Needed to dispatch render-and-deploy.yml
+      contents: write        # Needed to push the branch the pull request is opened from
+      pull-requests: write   # Needed to open the pull request
+      actions: write         # Needed to dispatch render-and-deploy.yml
     steps:
       - name: Checkout 🛎️
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          persist-credentials: true  # The push step below authenticates with GITHUB_TOKEN
+          persist-credentials: true  # The branch push below authenticates with GITHUB_TOKEN
 
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -91,9 +92,9 @@ jobs:
               # A fresh CI checkout has no docs/ (gitignored), so we must render
               # first to give freeze-spec-data.js the docs/index.html it needs.
               # freeze-spec-data.js then writes the snapshot to snapshots/,
-              # which is tracked in git. The commit+push step below commits
-              # snapshots/ to the main branch, which triggers
-              # render-and-deploy.yml to deploy the full spec (including versions).
+              # which is tracked in git. The step below opens a pull request with
+              # snapshots/; merging it triggers render-and-deploy.yml, which
+              # deploys the full spec (including versions).
               npm run collectExternalReferences
               FREEZE_LABEL="$FREEZE_LABEL_INPUT" npm run freeze
               ;;
@@ -109,64 +110,49 @@ jobs:
               ;;
           esac
 
-      - name: Commit and push changes
-        if: success()
+      - name: Open a pull request with the changes
+        if: success() && github.event.inputs.action_type != 'render'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTION_TYPE: ${{ github.event.inputs.action_type }}
+          BASE_BRANCH: ${{ github.ref_name }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TRIGGERED_BY: ${{ github.actor }}
         run: |
-          git config --global user.email "actions@github.com"
-          git config --global user.name "GitHub Actions"
-          
-          # Add all changes
-          git add .
-          
-          # Commit with appropriate message
-          case "${{ github.event.inputs.action_type }}" in
-            render)
-              # render-and-deploy.yml already handles the commit/deploy; nothing to commit here.
-              echo "Render dispatched to render-and-deploy.yml — no direct commit needed"
-              ;;
-            topdf)
-              git commit -m "Export to PDF" || echo "No changes to commit"
-              ;;
-            todocx)
-              git commit -m "Export to DOCX" || echo "No changes to commit"
-              ;;
-            collectExternalReferences)
-              git commit -m "Collect external references" || echo "No changes to commit"
-              ;;
-            freeze)
-              # snapshots/ is tracked in git and will be committed.
-              # Note: a GITHUB_TOKEN push does NOT automatically trigger other workflows
-              # (GitHub security restriction). render-and-deploy.yml is dispatched
-              # explicitly in the "Deploy frozen snapshots to GitHub Pages" step below.
-              git commit -m "Freeze specification" || echo "No changes to commit"
-              ;;
-            custom-update)
-              git commit -m "Custom update: Copy files from spec-up-t" || echo "No changes to commit"
-              ;;
-            *)
-              git commit -m "Update files: ${{ github.event.inputs.action_type }}" || echo "No changes to commit"
-              ;;
-          esac
-          
-          # Push changes
-          git push https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git HEAD:${{ github.ref_name }}
+          set -euo pipefail
 
-      # After a freeze commit, render-and-deploy.yml must be dispatched explicitly.
-      # GitHub blocks other workflow runs triggered by GITHUB_TOKEN pushes (security
-      # restriction), so the push in "Commit and push changes" alone is not enough
-      # to publish the new snapshot to GitHub Pages.
-      # Dispatching render-and-deploy.yml here ensures:
-      #   1. The full render pipeline runs (including snapshots/ → docs/versions/ sync).
-      #   2. The updated docs/ (with the new frozen version) is deployed to GitHub Pages.
-      - name: Deploy frozen snapshots to GitHub Pages
-        if: success() && github.event.inputs.action_type == 'freeze'
-        run: |
-          curl -s -X POST \
-            -H "Authorization: token ${{ secrets.GITHUB_TOKEN }}" \
-            -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/render-and-deploy.yml/dispatches" \
-            -d "{\"ref\":\"${{ github.ref_name }}\"}"
-          echo "render-and-deploy.yml dispatched — frozen snapshots will be deployed to GitHub Pages"
+          git add .
+          if git diff --cached --quiet; then
+            echo "No changes to commit — no pull request opened"
+            exit 0
+          fi
+
+          case "$ACTION_TYPE" in
+            topdf)                     MESSAGE="Export to PDF" ;;
+            todocx)                    MESSAGE="Export to DOCX" ;;
+            collectExternalReferences) MESSAGE="Collect external references" ;;
+            freeze)                    MESSAGE="Freeze specification" ;;
+            custom-update)             MESSAGE="Custom update: Copy files from spec-up-t" ;;
+            *)                         MESSAGE="Update files: $ACTION_TYPE" ;;
+          esac
+
+          # The base branch only accepts changes through a pull request whose
+          # commits pass the EasyCLA and DCO checks, so the changes go to a new
+          # branch. --signoff adds the Signed-off-by line the DCO check looks for.
+          BRANCH="menu/${ACTION_TYPE}-${{ github.run_id }}-${{ github.run_attempt }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$BRANCH"
+          git commit --signoff -m "$MESSAGE"
+          git push origin "$BRANCH"
+
+          # Merging the pull request is a push to the base branch, which triggers
+          # render-and-deploy.yml, so nothing is dispatched from here.
+          gh pr create \
+            --base "$BASE_BRANCH" \
+            --head "$BRANCH" \
+            --title "$MESSAGE" \
+            --body "Opened by the Run Menu workflow (\`$ACTION_TYPE\`), started by $TRIGGERED_BY: $RUN_URL"
 
       - name: Clean up
         if: always()
