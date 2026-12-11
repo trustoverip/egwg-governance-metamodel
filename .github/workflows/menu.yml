@@ -154,10 +154,10 @@ jobs:
       # After a freeze commit, render-and-deploy.yml must be dispatched explicitly.
       # GitHub blocks other workflow runs triggered by GITHUB_TOKEN pushes (security
       # restriction), so the push in "Commit and push changes" alone is not enough
-      # to propagate the new snapshot to the gh-pages branch.
+      # to publish the new snapshot to GitHub Pages.
       # Dispatching render-and-deploy.yml here ensures:
       #   1. The full render pipeline runs (including snapshots/ → docs/versions/ sync).
-      #   2. The updated docs/ (with the new frozen version) is deployed to gh-pages.
+      #   2. The updated docs/ (with the new frozen version) is deployed to GitHub Pages.
       - name: Deploy frozen snapshots to GitHub Pages
         if: success() && github.event.inputs.action_type == 'freeze'
         run: |
@@ -166,7 +166,7 @@ jobs:
             -H "Accept: application/vnd.github+json" \
             "https://api.github.com/repos/${{ github.repository }}/actions/workflows/render-and-deploy.yml/dispatches" \
             -d "{\"ref\":\"${{ github.ref_name }}\"}"
-          echo "render-and-deploy.yml dispatched — frozen snapshots will be deployed to gh-pages"
+          echo "render-and-deploy.yml dispatched — frozen snapshots will be deployed to GitHub Pages"
 
       - name: Clean up
         if: always()
